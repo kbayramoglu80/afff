@@ -32,6 +32,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SESSION_COOKIE = "doctor_site_session";
 const DEFAULT_SITE_URL = "https://mesutkariksiz.com.tr";
 const DEFAULT_GA4_ID = "G-48FC4N5Z6D";
+const GOOGLE_TAG_MANAGER_ID = "GTM-WVRD3BQK";
 const HERO_IMAGE_ASSET_KEY = `c-${Buffer.from("image:main[1]/header#top/div[2]/img[1]").toString("base64url")}`;
 const DEFAULT_HOME_SEO = {
   titleTr: "Doç. Dr. Mesut Karıksız | Ortopedi ve Travmatoloji",
@@ -74,6 +75,17 @@ function createAnalyticsScript() {
   <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','${measurementId}');</script>`;
 }
 
+export function injectGoogleTagManager(html) {
+  if (html.includes(`googletagmanager.com/gtm.js?id=${GOOGLE_TAG_MANAGER_ID}`)) return html;
+  const script = `<script async src="https://www.googletagmanager.com/gtm.js?id=${GOOGLE_TAG_MANAGER_ID}"></script>
+<script>
+window.dataLayer = window.dataLayer || [];
+function gtag(){dataLayer.push(arguments);}
+gtag('js', new Date());
+</script>`;
+  return html.replace(/<head(?:\s[^>]*)?>/i, head => `${head}\n${script}`);
+}
+
 function injectSeo(html, {
   title,
   description,
@@ -96,7 +108,7 @@ function injectSeo(html, {
   if (alternateTr && alternateEn) {
     result = result.replace("</head>", `<link rel="alternate" hreflang="tr" href="${escapeHtml(alternateTr)}"><link rel="alternate" hreflang="en" href="${escapeHtml(alternateEn)}"></head>`);
   }
-  return result;
+  return injectGoogleTagManager(result);
 }
 
 function createPhysicianSchema(origin, description, image) {
@@ -543,25 +555,38 @@ export function createApp() {
   }));
 
   app.get("/tedavi/:slug.html", asyncRoute(async (req, res, next) => {
-    if (req.siteLanguage !== "en" || !/^[a-z0-9-]+$/.test(req.params.slug)) return next();
+    if (!/^[a-z0-9-]+$/.test(req.params.slug)) return next();
     const filename = `${req.params.slug}.html`;
     const englishPagePath = path.join(__dirname, "tedavi", "en", filename);
     const sourcePagePath = path.join(__dirname, "tedavi", filename);
-    const html = await readOptionalFile(englishPagePath) ?? await readOptionalFile(sourcePagePath);
+    const isEnglish = req.siteLanguage === "en";
+    const html = isEnglish
+      ? await readOptionalFile(englishPagePath) ?? await readOptionalFile(sourcePagePath)
+      : await readOptionalFile(sourcePagePath);
     if (html === null) return next();
 
-    const origin = getPublicOrigin();
-    const canonical = `${origin}/en/tedavi/${encodeURIComponent(filename)}`;
-    const alternate = `${origin}/tedavi/${encodeURIComponent(filename)}`;
-    const sourceCanonical = html.match(/<link rel="canonical" href="([^"]*)">/)?.[1];
-    let localizedHtml = sourceCanonical ? html.replaceAll(sourceCanonical, canonical) : html;
-    localizedHtml = localizedHtml
-      .replace('<html lang="tr">', '<html lang="en">')
-      .replace('<meta property="og:locale" content="tr_TR">', '<meta property="og:locale" content="en_US">')
-      .replace(/<meta property="og:url" content="[^"]*">/, `<meta property="og:url" content="${escapeHtml(canonical)}">`)
-      .replaceAll('"inLanguage": "tr-TR"', '"inLanguage": "en-US"')
-      .replace("</head>", `<link rel="alternate" hreflang="tr" href="${escapeHtml(alternate)}"><link rel="alternate" hreflang="en" href="${escapeHtml(canonical)}"></head>`);
-    res.type("html").send(localizedHtml);
+    let responseHtml = html;
+    if (isEnglish) {
+      const origin = getPublicOrigin();
+      const canonical = `${origin}/en/tedavi/${encodeURIComponent(filename)}`;
+      const alternate = `${origin}/tedavi/${encodeURIComponent(filename)}`;
+      const sourceCanonical = html.match(/<link rel="canonical" href="([^"]*)">/)?.[1];
+      responseHtml = sourceCanonical ? html.replaceAll(sourceCanonical, canonical) : html;
+      responseHtml = responseHtml
+        .replace('<html lang="tr">', '<html lang="en">')
+        .replace('<meta property="og:locale" content="tr_TR">', '<meta property="og:locale" content="en_US">')
+        .replace(/<meta property="og:url" content="[^"]*">/, `<meta property="og:url" content="${escapeHtml(canonical)}">`)
+        .replaceAll('"inLanguage": "tr-TR"', '"inLanguage": "en-US"')
+        .replace("</head>", `<link rel="alternate" hreflang="tr" href="${escapeHtml(alternate)}"><link rel="alternate" hreflang="en" href="${escapeHtml(canonical)}"></head>`);
+    }
+    res.type("html").send(injectGoogleTagManager(responseHtml));
+  }));
+  app.use("/tedavi", asyncRoute(async (req, res, next) => {
+    const relativePath = req.path.replace(/^\/+/, "");
+    if (!/^(?:en\/)?[a-z0-9-]+\.html$/i.test(relativePath)) return next();
+    const html = await readOptionalFile(path.join(__dirname, "tedavi", relativePath));
+    if (html === null) return next();
+    res.type("html").send(injectGoogleTagManager(html));
   }));
   app.use("/tedavi", express.static(path.join(__dirname, "tedavi"), { dotfiles: "deny", index: false }));
   app.get("/tedavi/:slug", asyncRoute(async (req, res) => {
@@ -621,7 +646,10 @@ export function createApp() {
     }));
   }));
   app.use("/tedavi/en", (req, res) => res.sendStatus(404));
-  app.get("/admin", (req, res) => res.sendFile(path.join(__dirname, "public", "admin.html")));
+  app.get("/admin", asyncRoute(async (req, res) => {
+    const html = await readFile(path.join(__dirname, "public", "admin.html"), "utf8");
+    res.type("html").send(injectGoogleTagManager(html));
+  }));
   app.get("/robots.txt", (req, res) => res.sendFile(path.join(__dirname, "robots.txt")));
   app.get("/index.html", (req, res) => res.redirect(301, "/"));
   app.get("/", asyncRoute(async (req, res) => {
